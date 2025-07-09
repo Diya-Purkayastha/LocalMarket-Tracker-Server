@@ -38,7 +38,8 @@ async function run() {
   try {
     // Connect the client to the server	(optional starting in v4.7)
 
-    
+    const db = client.db('priceTrackerDB'); // database name
+    const usersCollection = db.collection('users');
 
     //token middleware
      const verifyFBToken = async (req, res, next) => {
