@@ -130,6 +130,12 @@ async function run() {
             }
         });
 
+        //user
+        app.get('/api/user/role/:email', async (req, res) => {
+            const email = req.params.email;
+            const user = await usersCollection.findOne({ email });
+            res.send({ role: user?.role || 'user' });
+        });
 
 
         await client.connect();
