@@ -1,7 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
-const { MongoClient, ServerApiVersion, ObjectId} = require('mongodb');
+const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 const admin = require("firebase-admin");
 
 dotenv.config();
@@ -27,22 +27,27 @@ const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster
 
 // Create a MongoClient with a MongoClientOptions object to set the Stable API version
 const client = new MongoClient(uri, {
-  serverApi: {
-    version: ServerApiVersion.v1,
-    strict: true,
-    deprecationErrors: true,
-  }
+    serverApi: {
+        version: ServerApiVersion.v1,
+        strict: true,
+        deprecationErrors: true,
+    }
 });
 
 async function run() {
-  try {
-    // Connect the client to the server	(optional starting in v4.7)
+    try {
+        // Connect the client to the server	(optional starting in v4.7)
 
-    const db = client.db('priceTrackerDB'); // database name
-    const usersCollection = db.collection('users');
+        const db = client.db('priceTrackerDB'); // database name
+        const usersCollection = db.collection('users');
+        const productsCollection = db.collection('products');
+        const adsCollection = db.collection('ads');
+        const watchlistCollection = db.collection('watchlist');
+        const ordersCollection = db.collection('orders');
+        const reviewsCollection = db.collection('reviews');
 
-    //token middleware
-     const verifyFBToken = async (req, res, next) => {
+        //token middleware
+        const verifyFirebaseToken = async (req, res, next) => {
             const authHeader = req.headers.authorization;
             if (!authHeader) {
                 return res.status(401).send({ message: 'unauthorized access' })
@@ -64,17 +69,77 @@ async function run() {
         }
 
 
+        // GET all users with optional search and pagination
+        app.get('/api/admin/users', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const search = req.query.search || '';
+                const page = parseInt(req.query.page) || 1;
+                const limit = parseInt(req.query.limit) || 10;
+                const skip = (page - 1) * limit;
+
+                const query = {
+                    $or: [
+                        { name: { $regex: search, $options: 'i' } },
+                        { email: { $regex: search, $options: 'i' } }
+                    ]
+                };
+
+                const total = await usersCollection.countDocuments(query);
+                const users = await usersCollection
+                    .find(query)
+                    .skip(skip)
+                    .limit(limit)
+                    .project({ name: 1, email: 1, role: 1, photoURL: 1, createdAt: 1 })
+                    .toArray();
+
+                res.json({
+                    users,
+                    total,
+                    page,
+                    pages: Math.ceil(total / limit)
+                });
+            } catch (err) {
+                console.error('Error fetching users:', err);
+                res.status(500).json({ message: 'Server error' });
+            }
+        });
+
+        // PATCH update user role
+        app.patch('/api/admin/users/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const userId = req.params.id;
+                const { role } = req.body;
+
+                if (!['user', 'vendor', 'admin'].includes(role)) {
+                    return res.status(400).json({ message: 'Invalid role' });
+                }
+
+                const result = await usersCollection.updateOne(
+                    { _id: new ObjectId(userId) },
+                    { $set: { role } }
+                );
+
+                if (result.modifiedCount === 0) {
+                    return res.status(404).json({ message: 'User not found or role unchanged' });
+                }
+
+                res.json({ message: 'User role updated successfully' });
+            } catch (err) {
+                console.error('Error updating role:', err);
+                res.status(500).json({ message: 'Server error' });
+            }
+        });
 
 
 
-    await client.connect();
-    // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
-    console.log("Pinged your deployment. You successfully connected to MongoDB!");
-  } finally {
-    // Ensures that the client will close when you finish/error
-    // await client.close();
-  }
+        await client.connect();
+        // Send a ping to confirm a successful connection
+        await client.db("admin").command({ ping: 1 });
+        console.log("Pinged your deployment. You successfully connected to MongoDB!");
+    } finally {
+        // Ensures that the client will close when you finish/error
+        // await client.close();
+    }
 }
 run().catch(console.dir);
 
