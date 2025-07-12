@@ -137,6 +137,17 @@ async function run() {
             res.send({ role: user?.role || 'user' });
         });
 
+        app.patch('/api/user/role/:email', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            const email = req.params.email;
+            const { role } = req.body;
+            const result = await usersCollection.updateOne(
+                { email },
+                { $set: { role } }
+            );
+            res.send(result);
+        });
+
+
 
         await client.connect();
         // Send a ping to confirm a successful connection
