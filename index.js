@@ -130,7 +130,7 @@ async function run() {
             }
         });
 
-        //user
+        //user xtra for admin page
         app.get('/api/user/role/:email', async (req, res) => {
             const email = req.params.email;
             const user = await usersCollection.findOne({ email });
@@ -146,6 +146,109 @@ async function run() {
             );
             res.send(result);
         });
+
+
+        //vendor routes
+        app.get('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const products = await productsCollection
+                    .find({ vendorEmail: req.user.email })
+                    .sort({ createdAt: -1 })
+                    .toArray();
+                res.json(products);
+            } catch (err) {
+                res.status(500).json({ message: 'Error fetching products' });
+            }
+        });
+
+        app.post('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const product = req.body;
+                product.vendorEmail = req.user.email;
+                product.status = 'pending';
+                product.createdAt = new Date();
+                const result = await productsCollection.insertOne(product);
+                res.json({ message: 'Product submitted for approval', insertedId: result.insertedId });
+            } catch (err) {
+                res.status(500).json({ message: 'Error adding product' });
+            }
+        });
+
+        app.put('/api/vendor/products/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const productId = req.params.id;
+                const updateData = req.body;
+
+                const result = await productsCollection.updateOne(
+                    { _id: new ObjectId(productId), vendorEmail: req.user.email },
+                    { $set: updateData }
+                );
+
+                res.json({ message: 'Product updated', modified: result.modifiedCount });
+            } catch (err) {
+                res.status(500).json({ message: 'Error updating product' });
+            }
+        });
+
+        app.delete('/api/vendor/products/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const productId = req.params.id;
+                const result = await productsCollection.deleteOne({
+                    _id: new ObjectId(productId),
+                    vendorEmail: req.user.email
+                });
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).json({ message: 'Product not found or unauthorized' });
+                }
+
+                res.json({ message: 'Product deleted' });
+            } catch (err) {
+                res.status(500).json({ message: 'Error deleting product' });
+            }
+        });
+        //think about this part
+        app.get('/api/vendor/product/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            const id = req.params.id;
+            const product = await productsCollection.findOne({ _id: new ObjectId(id) });
+            res.send(product);
+        });
+
+        app.patch('/api/vendor/product/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            const id = req.params.id;
+            const update = req.body;
+            const result = await productsCollection.updateOne(
+                { _id: new ObjectId(id) },
+                { $set: update }
+            );
+            res.send(result);
+        });
+        ///ads of vendor
+        app.post('/api/vendor/advertisements', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const ad = req.body;
+                ad.vendorEmail = req.user.email;
+                ad.status = 'pending';
+                ad.createdAt = new Date();
+
+                const result = await adsCollection.insertOne(ad);
+                res.json({ message: 'Advertisement submitted', insertedId: result.insertedId });
+            } catch (err) {
+                res.status(500).json({ message: 'Error adding ad' });
+            }
+        });
+        app.get('/api/vendor/advertisements', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const ads = await adsCollection
+                    .find({ vendorEmail: req.user.email })
+                    .sort({ createdAt: -1 })
+                    .toArray();
+                res.json(ads);
+            } catch (err) {
+                res.status(500).json({ message: 'Error fetching ads' });
+            }
+        });
+
 
 
 
