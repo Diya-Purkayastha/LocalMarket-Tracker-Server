@@ -147,6 +147,146 @@ async function run() {
             res.send(result);
         });
 
+        //admin products
+        // GET all products
+        app.get('/api/admin/products', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const products = await productsCollection
+                    .find()
+                    .sort({ date: -1 })
+                    .toArray();
+                res.json(products);
+            } catch (err) {
+                res.status(500).json({ message: 'Failed to fetch products' });
+            }
+        });
+
+        // PATCH approve or reject product
+        app.patch('/api/admin/products/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const productId = req.params.id;
+                const { status } = req.body;
+
+                if (!['approved', 'pending', 'rejected'].includes(status)) {
+                    return res.status(400).json({ message: 'Invalid status' });
+                }
+
+                const result = await productsCollection.updateOne(
+                    { _id: new ObjectId(productId) },
+                    { $set: { status } }
+                );
+
+                res.json({ message: 'Product status updated', modified: result.modifiedCount });
+            } catch (err) {
+                res.status(500).json({ message: 'Error updating product status' });
+            }
+        });
+
+        // PATCH rejection with reason
+        app.patch('/api/admin/products/:id/rejection', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const productId = req.params.id;
+                const { feedback } = req.body;
+
+                const result = await productsCollection.updateOne(
+                    { _id: new ObjectId(productId) },
+                    {
+                        $set: {
+                            status: 'rejected',
+                            rejectionFeedback: feedback,
+                        }
+                    }
+                );
+
+                res.json({ message: 'Product rejected with feedback', modified: result.modifiedCount });
+            } catch (err) {
+                res.status(500).json({ message: 'Error rejecting product' });
+            }
+        });
+
+        // DELETE product
+        app.delete('/api/admin/products/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const productId = req.params.id;
+                const result = await productsCollection.deleteOne({ _id: new ObjectId(productId) });
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).json({ message: 'Product not found' });
+                }
+
+                res.json({ message: 'Product deleted' });
+            } catch (err) {
+                res.status(500).json({ message: 'Error deleting product' });
+            }
+        });
+
+        // GET all advertisements
+        app.get('/api/admin/advertisements', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const ads = await adsCollection
+                    .find()
+                    .sort({ createdAt: -1 })
+                    .toArray();
+
+                res.json(ads);
+            } catch (err) {
+                res.status(500).json({ message: 'Failed to fetch advertisements' });
+            }
+        });
+
+        // PATCH ad status
+        app.patch('/api/admin/advertisements/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const adId = req.params.id;
+                const { status } = req.body;
+
+                if (!['approved', 'pending', 'rejected'].includes(status)) {
+                    return res.status(400).json({ message: 'Invalid status' });
+                }
+
+                const result = await adsCollection.updateOne(
+                    { _id: new ObjectId(adId) },
+                    { $set: { status } }
+                );
+
+                res.json({ message: 'Ad status updated', modified: result.modifiedCount });
+            } catch (err) {
+                res.status(500).json({ message: 'Error updating ad status' });
+            }
+        });
+
+        // DELETE advertisement
+        app.delete('/api/admin/advertisements/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const adId = req.params.id;
+                const result = await adsCollection.deleteOne({ _id: new ObjectId(adId) });
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).json({ message: 'Advertisement not found' });
+                }
+
+                res.json({ message: 'Advertisement deleted' });
+            } catch (err) {
+                res.status(500).json({ message: 'Error deleting advertisement' });
+            }
+        });
+        // GET all orders
+        app.get('/api/admin/orders', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            try {
+                const orders = await ordersCollection
+                    .find()
+                    .sort({ date: -1 })
+                    .toArray();
+
+                res.json(orders);
+            } catch (err) {
+                res.status(500).json({ message: 'Failed to fetch orders' });
+            }
+        });
+
+
+
+
 
         //vendor routes
         app.get('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
