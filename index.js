@@ -68,6 +68,22 @@ async function run() {
             }
         }
 
+        //user xtra for userrole
+        app.get('/api/user/role/:email', async (req, res) => {
+            const email = req.params.email;
+            const user = await usersCollection.findOne({ email });
+            res.send({ role: user?.role || 'user' });
+        });
+
+        app.patch('/api/user/role/:email', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+            const email = req.params.email;
+            const { role } = req.body;
+            const result = await usersCollection.updateOne(
+                { email },
+                { $set: { role } }
+            );
+            res.send(result);
+        });
 
         // GET all users with optional search and pagination
         app.get('/api/admin/users', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
@@ -130,22 +146,6 @@ async function run() {
             }
         });
 
-        //user xtra for admin page
-        app.get('/api/user/role/:email', async (req, res) => {
-            const email = req.params.email;
-            const user = await usersCollection.findOne({ email });
-            res.send({ role: user?.role || 'user' });
-        });
-
-        app.patch('/api/user/role/:email', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
-            const email = req.params.email;
-            const { role } = req.body;
-            const result = await usersCollection.updateOne(
-                { email },
-                { $set: { role } }
-            );
-            res.send(result);
-        });
 
         //admin products
         // GET all products
@@ -286,9 +286,118 @@ async function run() {
 
 
 
+        //users api's
+        app.get('/api/user/watchlist', verifyFirebaseToken, async (req, res) => {
+            try {
+                const email = req.user.email;
+                const items = await watchlistCollection.find({ userEmail: email }).toArray();
+                res.json(items);
+            } catch (err) {
+                res.status(500).json({ message: 'Error fetching watchlist' });
+            }
+        });
+
+        app.post('/api/user/watchlist', verifyFirebaseToken, async (req, res) => {
+            try {
+                const watchItem = req.body;
+                watchItem.userEmail = req.user.email;
+                watchItem.addedAt = new Date();
+
+                // Prevent duplicate
+                const exists = await watchlistCollection.findOne({
+                    userEmail: watchItem.userEmail,
+                    productId: watchItem.productId
+                });
+                if (exists) return res.status(409).json({ message: 'Already in watchlist' });
+
+                const result = await watchlistCollection.insertOne(watchItem);
+                res.json({ message: 'Added to watchlist', insertedId: result.insertedId });
+            } catch (err) {
+                res.status(500).json({ message: 'Error adding to watchlist' });
+            }
+        });
+
+        app.delete('/api/user/watchlist/:id', verifyFirebaseToken, async (req, res) => {
+            try {
+                const id = req.params.id;
+                const email = req.user.email;
+
+                const result = await watchlistCollection.deleteOne({
+                    _id: new ObjectId(id),
+                    userEmail: email
+                });
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).json({ message: 'Item not found' });
+                }
+
+                res.json({ message: 'Removed from watchlist' });
+            } catch (err) {
+                res.status(500).json({ message: 'Error removing from watchlist' });
+            }
+        });
+
+        app.get('/api/user/orders', verifyFirebaseToken, async (req, res) => {
+            try {
+                const email = req.user.email;
+                const orders = await ordersCollection.find({ userEmail: email }).sort({ date: -1 }).toArray();
+                res.json(orders);
+            } catch (err) {
+                res.status(500).json({ message: 'Error fetching orders' });
+            }
+        });
+
+        app.post('/api/user/reviews', verifyFirebaseToken, async (req, res) => {
+            try {
+                const { productId, comment, rating } = req.body;
+                const review = {
+                    productId,
+                    userEmail: req.user.email,
+                    userName: req.user.name,
+                    rating: parseInt(rating),
+                    comment,
+                    createdAt: new Date()
+                };
+                const result = await reviewsCollection.insertOne(review);
+                res.json({ message: 'Review submitted', insertedId: result.insertedId });
+            } catch (err) {
+                res.status(500).json({ message: 'Error submitting review' });
+            }
+        });
+
+        app.get('/api/reviews', async (req, res) => {
+            const productId = req.query.productId;
+            const reviews = await reviewsCollection
+                .find({ productId })
+                .sort({ createdAt: -1 })
+                .toArray();
+            res.json(reviews);
+        });
+        
+        app.get('/api/compare', verifyFirebaseToken, async (req, res) => {
+            try {
+                const productId = req.query.productId;
+                if (!productId) return res.status(400).json({ message: 'Product ID required' });
+
+                const product = await productsCollection.findOne(
+                    { _id: new ObjectId(productId) },
+                    { projection: { prices: 1, marketName: 1, items: 1 } }
+                );
+
+                if (!product || !product.prices) {
+                    return res.status(404).json({ message: 'Price history not found' });
+                }
+
+                res.json({ marketName: product.marketName, priceHistory: product.prices });
+            } catch (err) {
+                res.status(500).json({ message: 'Error fetching price comparison' });
+            }
+        });
 
 
-        //vendor routes
+
+
+        //vendor api's
         app.get('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
             try {
                 const products = await productsCollection
