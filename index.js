@@ -223,6 +223,7 @@ async function run() {
             );
             res.send(result);
         });
+
         ///ads of vendor
         app.post('/api/vendor/advertisements', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
             try {
@@ -246,6 +247,39 @@ async function run() {
                 res.json(ads);
             } catch (err) {
                 res.status(500).json({ message: 'Error fetching ads' });
+            }
+        });
+        app.put('/api/vendor/advertisements/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const adId = req.params.id;
+                const update = req.body;
+
+                const result = await adsCollection.updateOne(
+                    { _id: new ObjectId(adId), vendorEmail: req.user.email },
+                    { $set: update }
+                );
+
+                res.json({ message: 'Ad updated', modified: result.modifiedCount });
+            } catch (err) {
+                res.status(500).json({ message: 'Error updating ad' });
+            }
+        });
+        app.delete('/api/vendor/advertisements/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+            try {
+                const adId = req.params.id;
+
+                const result = await adsCollection.deleteOne({
+                    _id: new ObjectId(adId),
+                    vendorEmail: req.user.email
+                });
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).json({ message: 'Ad not found or unauthorized' });
+                }
+
+                res.json({ message: 'Ad deleted' });
+            } catch (err) {
+                res.status(500).json({ message: 'Error deleting ad' });
             }
         });
 
