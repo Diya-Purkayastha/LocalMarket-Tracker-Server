@@ -147,6 +147,37 @@ async function run() {
         });
 
 
+        //product api
+        app.get('/api/products', async (req, res) => {
+            try {
+                const { sort = 'desc', date, startDate, endDate, page = 1, limit = 10 } = req.query;
+                const skip = (parseInt(page) - 1) * parseInt(limit);
+
+                const query = { status: 'approved' };
+
+                if (date) {
+                    query.date = date;
+                } else if (startDate && endDate) {
+                    query.date = { $gte: startDate, $lte: endDate };
+                }
+
+                const sortOrder = sort === 'asc' ? 1 : -1;
+
+                const total = await productsCollection.countDocuments(query);
+                const products = await productsCollection
+                    .find(query)
+                    .sort({ price: sortOrder })
+                    .skip(skip)
+                    .limit(parseInt(limit))
+                    .toArray();
+
+                res.json({ products, total, pages: Math.ceil(total / limit), page: parseInt(page) });
+            } catch (err) {
+                res.status(500).json({ message: 'Failed to fetch products' });
+            }
+        });
+
+
         //admin products
         // GET all products
         app.get('/api/admin/products', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
@@ -373,7 +404,7 @@ async function run() {
                 .toArray();
             res.json(reviews);
         });
-        
+
         app.get('/api/compare', verifyFirebaseToken, async (req, res) => {
             try {
                 const productId = req.query.productId;
