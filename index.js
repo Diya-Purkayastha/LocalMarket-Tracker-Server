@@ -3,7 +3,7 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 const admin = require("firebase-admin");
-const jwt = require("jsonwebtoken");
+const jwt = require('jsonwebtoken');
 const Stripe = require('stripe');
 
 
@@ -63,7 +63,7 @@ async function run() {
 
             try {
                 const decoded = jwt.verify(token, process.env.JWT_SECRET);
-                req.user = decoded; // attach decoded user info
+                req.decoded = decoded; // attach decoded user info
                 next();
             } catch (error) {
                 return res.status(403).json({ message: "Invalid/Expired token" });
@@ -91,35 +91,18 @@ async function run() {
             next();
         }
 
-        
-       
-
+        //jwt token
         app.post("/jwt", async (req, res) => {
-            const { firebaseToken } = req.body;
-            if (!firebaseToken) return res.status(400).json({ message: "No token" });
-
-            try {
-                // ✅ Verify Firebase token
-                const decoded = await admin.auth().verifyIdToken(firebaseToken);
-
-                // ✅ Issue your own JWT with longer expiry
-                const token = jwt.sign(
-                    { email: decoded.email, uid: decoded.uid },
-                    process.env.JWT_SECRET,
-                    { expiresIn: "7d" }
-                );
-
-                res.json({ token });
-            } catch (err) {
-                console.error("JWT generation failed", err);
-                res.status(401).json({ message: "Invalid Firebase token" });
-            }
+            const {email} = req.body;
+            const user = {email}
+            const token = jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "1d" });
+            console.log(token)
+            res.send({ token });
         });
 
 
-        //payment
 
-        // ✅ 1. Create a Payment Intent
+        //payment
         app.post('/api/create-payment-intent', verifyFirebaseToken, async (req, res) => {
             try {
                 const { productId, productName, marketName, price } = req.body;
