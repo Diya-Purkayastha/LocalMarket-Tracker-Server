@@ -3,11 +3,16 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 const admin = require("firebase-admin");
+const jwt = require("jsonwebtoken");
+const Stripe = require('stripe');
+
 
 dotenv.config();
 
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+
 const app = express();
-const port = process.env.PORT || 3000;
+const port = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors());
@@ -47,104 +52,227 @@ async function run() {
         const reviewsCollection = db.collection('reviews');
 
         //token middleware
-        const verifyFirebaseToken = async (req, res, next) => {
+        const verifyFirebaseToken = (req, res, next) => {
             const authHeader = req.headers.authorization;
-            if (!authHeader) {
-                return res.status(401).send({ message: 'unauthorized access' })
-            }
-            const token = authHeader.split(' ')[1];
-            if (!token) {
-                return res.status(401).send({ message: 'unauthorized access' })
+
+            if (!authHeader || !authHeader.startsWith("Bearer ")) {
+                return res.status(401).json({ message: "Unauthorized" });
             }
 
-            // verify the token
+            const token = authHeader.split(" ")[1];
+
             try {
-                const decoded = await admin.auth().verifyIdToken(token);
-                req.decoded = decoded;
+                const decoded = jwt.verify(token, process.env.JWT_SECRET);
+                req.user = decoded; // attach decoded user info
                 next();
+            } catch (error) {
+                return res.status(403).json({ message: "Invalid/Expired token" });
             }
-            catch (error) {
+        };
+
+
+        const verifyAdmin = async (req, res, next) => {
+            const email = req.decoded.email;
+            const query = { email }
+            const user = await usersCollection.findOne(query);
+            if (!user || user.role !== 'admin') {
                 return res.status(403).send({ message: 'forbidden access' })
             }
+            next();
         }
 
-        //user xtra for userrole
-        app.get('/api/user/role/:email', async (req, res) => {
-            const email = req.params.email;
-            const user = await usersCollection.findOne({ email });
-            res.send({ role: user?.role || 'user' });
-        });
+        const verifyVendor = async (req, res, next) => {
+            const email = req.decoded.email;
+            const query = { email }
+            const user = await usersCollection.findOne(query);
+            if (!user || user.role !== 'vendor') {
+                return res.status(403).send({ message: 'forbidden access' })
+            }
+            next();
+        }
 
-        app.patch('/api/user/role/:email', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
-            const email = req.params.email;
-            const { role } = req.body;
-            const result = await usersCollection.updateOne(
-                { email },
-                { $set: { role } }
-            );
-            res.send(result);
-        });
+        
+       
 
-        // GET all users with optional search and pagination
-        app.get('/api/admin/users', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.post("/jwt", async (req, res) => {
+            const { firebaseToken } = req.body;
+            if (!firebaseToken) return res.status(400).json({ message: "No token" });
+
             try {
-                const search = req.query.search || '';
-                const page = parseInt(req.query.page) || 1;
-                const limit = parseInt(req.query.limit) || 10;
-                const skip = (page - 1) * limit;
+                // ✅ Verify Firebase token
+                const decoded = await admin.auth().verifyIdToken(firebaseToken);
 
-                const query = {
-                    $or: [
-                        { name: { $regex: search, $options: 'i' } },
-                        { email: { $regex: search, $options: 'i' } }
-                    ]
-                };
+                // ✅ Issue your own JWT with longer expiry
+                const token = jwt.sign(
+                    { email: decoded.email, uid: decoded.uid },
+                    process.env.JWT_SECRET,
+                    { expiresIn: "7d" }
+                );
 
-                const total = await usersCollection.countDocuments(query);
-                const users = await usersCollection
-                    .find(query)
-                    .skip(skip)
-                    .limit(limit)
-                    .project({ name: 1, email: 1, role: 1, photoURL: 1, createdAt: 1 })
-                    .toArray();
-
-                res.json({
-                    users,
-                    total,
-                    page,
-                    pages: Math.ceil(total / limit)
-                });
+                res.json({ token });
             } catch (err) {
-                console.error('Error fetching users:', err);
-                res.status(500).json({ message: 'Server error' });
+                console.error("JWT generation failed", err);
+                res.status(401).json({ message: "Invalid Firebase token" });
             }
         });
 
-        // PATCH update user role
-        app.patch('/api/admin/users/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
-            try {
-                const userId = req.params.id;
-                const { role } = req.body;
 
-                if (!['user', 'vendor', 'admin'].includes(role)) {
-                    return res.status(400).json({ message: 'Invalid role' });
+        //payment
+
+        // ✅ 1. Create a Payment Intent
+        app.post('/api/create-payment-intent', verifyFirebaseToken, async (req, res) => {
+            try {
+                const { productId, productName, marketName, price } = req.body;
+
+                // Stripe expects cents → 10.00 USD = 1000
+                const amountInCents = Math.round(price * 100);
+
+                const paymentIntent = await stripe.paymentIntents.create({
+                    amount: amountInCents,
+                    currency: 'usd',
+                    payment_method_types: ['card'],
+                    metadata: {
+                        productId,
+                        productName,
+                        marketName,
+                        userEmail: req.decoded.email
+                    }
+                });
+
+                res.send({ clientSecret: paymentIntent.client_secret });
+            } catch (err) {
+                console.error('Payment Intent Error:', err);
+                res.status(500).send({ message: 'Failed to create payment intent' });
+            }
+        });
+
+        // ✅ 2. Store order after successful payment
+        app.post('/api/save-order', verifyFirebaseToken, async (req, res) => {
+            try {
+                const { productId, productName, marketName, price } = req.body;
+
+                const orderDoc = {
+                    productId,
+                    productName,
+                    marketName,
+                    price,
+                    userEmail: req.decoded.email,
+                    date: new Date(),
+                    status: 'paid'
+                };
+
+                const result = await ordersCollection.insertOne(orderDoc);
+                res.send({ message: 'Order saved', insertedId: result.insertedId });
+            } catch (err) {
+                console.error('Order Save Error:', err);
+                res.status(500).send({ message: 'Failed to save order' });
+            }
+        });
+
+
+
+        app.get("/users/search", async (req, res) => {
+            const emailQuery = req.query.email || "";
+            const page = parseInt(req.query.page) || 1;
+            const limit = parseInt(req.query.limit) || 10;
+
+            const regex = new RegExp(emailQuery, "i");
+
+            try {
+                const total = await usersCollection.countDocuments({ email: { $regex: regex } });
+
+                const users = await usersCollection
+                    .find({ email: { $regex: regex } })
+                    .skip((page - 1) * limit)
+                    .limit(limit)
+                    .toArray();
+
+                res.send({
+                    users,
+                    totalPages: Math.ceil(total / limit),
+                    currentPage: page,
+                    total,
+                });
+            } catch (error) {
+                console.error("Error searching users", error);
+                res.status(500).send({ message: "Error searching users" });
+            }
+        });
+
+
+        // GET: Get user role by email
+        app.get('/users/:email/role', async (req, res) => {
+            try {
+                const email = req.params.email;
+
+                if (!email) {
+                    return res.status(400).send({ message: 'Email is required' });
+                }
+
+                const user = await usersCollection.findOne({ email });
+
+                if (!user) {
+                    return res.status(404).send({ message: 'User not found' });
+                }
+
+                res.send({ role: user.role || 'user' });
+            } catch (error) {
+                console.error('Error getting user role:', error);
+                res.status(500).send({ message: 'Failed to get role' });
+            }
+        });
+
+
+        app.post('/users', async (req, res) => {
+            const email = req.body.email;
+            const userExists = await usersCollection.findOne({ email })
+            if (userExists) {
+                // update last log in
+                return res.status(200).send({ message: 'User already exists', inserted: false });
+            }
+            const user = req.body;
+            const result = await usersCollection.insertOne(user);
+            res.send(result);
+        })
+
+        app.patch("/users/:id/role", verifyFirebaseToken, verifyAdmin, async (req, res) => {
+            const { id } = req.params;
+            const { role } = req.body;
+
+            if (!["admin", "user", "vendor"].includes(role)) {
+                return res.status(400).send({ success: false, message: "Invalid role" });
+            }
+
+            try {
+                const targetUser = await usersCollection.findOne({ _id: new ObjectId(id) });
+                if (!targetUser) {
+                    return res.status(404).send({ success: false, message: "User not found" });
+                }
+
+                // Prevent changing default admin
+                if (targetUser.email === process.env.DEFAULT_ADMIN_EMAIL) {
+                    return res.status(403).send({ success: false, message: "Cannot modify default admin" });
                 }
 
                 const result = await usersCollection.updateOne(
-                    { _id: new ObjectId(userId) },
+                    { _id: new ObjectId(id) },
                     { $set: { role } }
                 );
 
-                if (result.modifiedCount === 0) {
-                    return res.status(404).json({ message: 'User not found or role unchanged' });
+                if (result.modifiedCount > 0) {
+                    return res.send({ success: true, message: `User role updated to ${role}` });
+                } else {
+                    return res.status(400).send({ success: false, message: "No changes made (same role?)" });
                 }
-
-                res.json({ message: 'User role updated successfully' });
-            } catch (err) {
-                console.error('Error updating role:', err);
-                res.status(500).json({ message: 'Server error' });
+            } catch (error) {
+                console.error("Error updating user role", error);
+                return res.status(500).send({ success: false, message: "Failed to update user role" });
             }
         });
+
+
+
+
 
 
         //product api
@@ -166,7 +294,7 @@ async function run() {
                 const total = await productsCollection.countDocuments(query);
                 const products = await productsCollection
                     .find(query)
-                    .sort({ price: sortOrder })
+                    .sort({ pricePerUnit: sortOrder })
                     .skip(skip)
                     .limit(parseInt(limit))
                     .toArray();
@@ -177,10 +305,27 @@ async function run() {
             }
         });
 
+        // //single product for details page
+        app.get('/api/products/:id', async (req, res) => {
+            try {
+                const { id } = req.params;
+                const product = await productsCollection.findOne({ _id: new ObjectId(id) }); // convert to ObjectId
+
+                if (!product) {
+                    return res.status(404).json({ message: 'Product not found' });
+                }
+
+                res.json(product);
+            } catch (err) {
+                console.error('Error fetching product:', err);
+                res.status(500).json({ message: 'Failed to fetch product details' });
+            }
+        });
+
 
         //admin products
         // GET all products
-        app.get('/api/admin/products', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.get('/api/admin/products', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const products = await productsCollection
                     .find()
@@ -193,7 +338,7 @@ async function run() {
         });
 
         // PATCH approve or reject product
-        app.patch('/api/admin/products/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.patch('/api/admin/products/:id', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const productId = req.params.id;
                 const { status } = req.body;
@@ -214,7 +359,7 @@ async function run() {
         });
 
         // PATCH rejection with reason
-        app.patch('/api/admin/products/:id/rejection', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.patch('/api/admin/products/:id/rejection', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const productId = req.params.id;
                 const { feedback } = req.body;
@@ -236,7 +381,7 @@ async function run() {
         });
 
         // DELETE product
-        app.delete('/api/admin/products/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.delete('/api/admin/products/:id', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const productId = req.params.id;
                 const result = await productsCollection.deleteOne({ _id: new ObjectId(productId) });
@@ -252,7 +397,7 @@ async function run() {
         });
 
         // GET all advertisements
-        app.get('/api/admin/advertisements', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.get('/api/admin/advertisements', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const ads = await adsCollection
                     .find()
@@ -266,7 +411,7 @@ async function run() {
         });
 
         // PATCH ad status
-        app.patch('/api/admin/advertisements/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.patch('/api/admin/advertisements/:id', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const adId = req.params.id;
                 const { status } = req.body;
@@ -287,7 +432,7 @@ async function run() {
         });
 
         // DELETE advertisement
-        app.delete('/api/admin/advertisements/:id', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.delete('/api/admin/advertisements/:id', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const adId = req.params.id;
                 const result = await adsCollection.deleteOne({ _id: new ObjectId(adId) });
@@ -302,7 +447,7 @@ async function run() {
             }
         });
         // GET all orders
-        app.get('/api/admin/orders', verifyFirebaseToken, requireRole('admin'), async (req, res) => {
+        app.get('/api/admin/orders', verifyFirebaseToken, verifyAdmin, async (req, res) => {
             try {
                 const orders = await ordersCollection
                     .find()
@@ -320,7 +465,7 @@ async function run() {
         //users api's
         app.get('/api/user/watchlist', verifyFirebaseToken, async (req, res) => {
             try {
-                const email = req.user.email;
+                const email = req.decoded.email;
                 const items = await watchlistCollection.find({ userEmail: email }).toArray();
                 res.json(items);
             } catch (err) {
@@ -331,7 +476,7 @@ async function run() {
         app.post('/api/user/watchlist', verifyFirebaseToken, async (req, res) => {
             try {
                 const watchItem = req.body;
-                watchItem.userEmail = req.user.email;
+                watchItem.userEmail = req.decoded.email;
                 watchItem.addedAt = new Date();
 
                 // Prevent duplicate
@@ -351,7 +496,7 @@ async function run() {
         app.delete('/api/user/watchlist/:id', verifyFirebaseToken, async (req, res) => {
             try {
                 const id = req.params.id;
-                const email = req.user.email;
+                const email = req.decoded.email;
 
                 const result = await watchlistCollection.deleteOne({
                     _id: new ObjectId(id),
@@ -370,7 +515,7 @@ async function run() {
 
         app.get('/api/user/orders', verifyFirebaseToken, async (req, res) => {
             try {
-                const email = req.user.email;
+                const email = req.decoded.email;
                 const orders = await ordersCollection.find({ userEmail: email }).sort({ date: -1 }).toArray();
                 res.json(orders);
             } catch (err) {
@@ -383,8 +528,8 @@ async function run() {
                 const { productId, comment, rating } = req.body;
                 const review = {
                     productId,
-                    userEmail: req.user.email,
-                    userName: req.user.name,
+                    userEmail: req.decoded.email,
+                    userName: req.decoded.name,
                     rating: parseInt(rating),
                     comment,
                     createdAt: new Date()
@@ -429,10 +574,10 @@ async function run() {
 
 
         //vendor api's
-        app.get('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.get('/api/vendor/products', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const products = await productsCollection
-                    .find({ vendorEmail: req.user.email })
+                    .find({ vendorEmail: req.decoded.email })
                     .sort({ createdAt: -1 })
                     .toArray();
                 res.json(products);
@@ -441,26 +586,30 @@ async function run() {
             }
         });
 
-        app.post('/api/vendor/products', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.post('/api/vendor/products', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const product = req.body;
-                product.vendorEmail = req.user.email;
+                product.vendorEmail = req.decoded.email;
+                product.vendorName = req.decoded.name || req.decoded.displayName || "";
                 product.status = 'pending';
                 product.createdAt = new Date();
+
                 const result = await productsCollection.insertOne(product);
                 res.json({ message: 'Product submitted for approval', insertedId: result.insertedId });
             } catch (err) {
-                res.status(500).json({ message: 'Error adding product' });
+                console.error("Error adding product:", err);
+                res.status(500).json({ message: 'Error adding product', error: err.message });
             }
         });
 
-        app.put('/api/vendor/products/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+
+        app.put('/api/vendor/products/:id', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const productId = req.params.id;
                 const updateData = req.body;
 
                 const result = await productsCollection.updateOne(
-                    { _id: new ObjectId(productId), vendorEmail: req.user.email },
+                    { _id: new ObjectId(productId), vendorEmail: req.decoded.email },
                     { $set: updateData }
                 );
 
@@ -470,7 +619,7 @@ async function run() {
             }
         });
 
-        app.delete('/api/vendor/products/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.delete('/api/vendor/products/:id', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const productId = req.params.id;
                 const result = await productsCollection.deleteOne({
@@ -488,13 +637,13 @@ async function run() {
             }
         });
         //think about this part
-        app.get('/api/vendor/product/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.get('/api/vendor/product/:id', verifyFirebaseToken, async (req, res) => {
             const id = req.params.id;
             const product = await productsCollection.findOne({ _id: new ObjectId(id) });
             res.send(product);
         });
 
-        app.patch('/api/vendor/product/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.patch('/api/vendor/product/:id', verifyFirebaseToken, async (req, res) => {
             const id = req.params.id;
             const update = req.body;
             const result = await productsCollection.updateOne(
@@ -505,10 +654,10 @@ async function run() {
         });
 
         ///ads of vendor
-        app.post('/api/vendor/advertisements', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.post('/api/vendor/advertisements', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const ad = req.body;
-                ad.vendorEmail = req.user.email;
+                ad.vendorEmail = req.decoded.email;
                 ad.status = 'pending';
                 ad.createdAt = new Date();
 
@@ -518,10 +667,10 @@ async function run() {
                 res.status(500).json({ message: 'Error adding ad' });
             }
         });
-        app.get('/api/vendor/advertisements', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.get('/api/vendor/advertisements', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const ads = await adsCollection
-                    .find({ vendorEmail: req.user.email })
+                    .find({ vendorEmail: req.decoded.email })
                     .sort({ createdAt: -1 })
                     .toArray();
                 res.json(ads);
@@ -529,13 +678,13 @@ async function run() {
                 res.status(500).json({ message: 'Error fetching ads' });
             }
         });
-        app.put('/api/vendor/advertisements/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.put('/api/vendor/advertisements/:id', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const adId = req.params.id;
                 const update = req.body;
 
                 const result = await adsCollection.updateOne(
-                    { _id: new ObjectId(adId), vendorEmail: req.user.email },
+                    { _id: new ObjectId(adId), vendorEmail: req.decoded.email },
                     { $set: update }
                 );
 
@@ -544,13 +693,13 @@ async function run() {
                 res.status(500).json({ message: 'Error updating ad' });
             }
         });
-        app.delete('/api/vendor/advertisements/:id', verifyFirebaseToken, requireRole('vendor'), async (req, res) => {
+        app.delete('/api/vendor/advertisements/:id', verifyFirebaseToken, verifyVendor, async (req, res) => {
             try {
                 const adId = req.params.id;
 
                 const result = await adsCollection.deleteOne({
                     _id: new ObjectId(adId),
-                    vendorEmail: req.user.email
+                    vendorEmail: req.decoded.email
                 });
 
                 if (result.deletedCount === 0) {
