@@ -93,8 +93,8 @@ async function run() {
 
         //jwt token
         app.post("/jwt", async (req, res) => {
-            const {email} = req.body;
-            const user = {email}
+            const { email } = req.body;
+            const user = { email }
             const token = jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "1d" });
             console.log(token)
             res.send({ token });
@@ -149,6 +149,102 @@ async function run() {
             } catch (err) {
                 console.error('Order Save Error:', err);
                 res.status(500).send({ message: 'Failed to save order' });
+            }
+        });
+
+
+
+        app.get("/api/user/dashboard-stats", verifyFirebaseToken, async (req, res) => {
+            try {
+                const email = req.query.email;  // frontend will send user.email
+
+                // Get watchlist count
+                const watchlistCount = await watchlistCollection.countDocuments({ userEmail: email });
+
+                // Get order count
+                const orderCount = await ordersCollection.countDocuments({ userEmail: email });
+
+                // Get user role
+                const user = await usersCollection.findOne({ email });
+
+                res.json({
+                    watchlistCount,
+                    orderCount,
+                    role: user?.role || "user"
+                });
+            } catch (err) {
+                console.error("Dashboard stats error:", err);
+                res.status(500).json({ message: "Failed to fetch dashboard stats" });
+            }
+        });
+
+        app.get("/api/vendor/dashboard-stats", verifyFirebaseToken, verifyVendor, async (req, res) => {
+            try {
+                const email = req.query.email;
+
+                // Total products by vendor
+                const totalProducts = await productsCollection.countDocuments({ vendorEmail: email });
+
+                // Approved products
+                const approvedProducts = await productsCollection.countDocuments({
+                    vendorEmail: email,
+                    status: "approved",
+                });
+
+                // Pending products
+                const pendingProducts = await productsCollection.countDocuments({
+                    vendorEmail: email,
+                    status: "pending",
+                });
+
+                // Rejected products
+                const rejectedProducts = await productsCollection.countDocuments({
+                    vendorEmail: email,
+                    status: "rejected",
+                });
+
+                const vendor = await usersCollection.findOne({ email });
+
+                res.json({
+                    totalProducts,
+                    approvedProducts,
+                    pendingProducts,
+                    rejectedProducts,
+                    role: vendor?.role || "vendor",
+                });
+            } catch (err) {
+                console.error("Vendor dashboard stats error:", err);
+                res.status(500).json({ message: "Failed to fetch vendor dashboard stats" });
+            }
+        });
+
+        app.get("/api/admin/dashboard-stats", verifyFirebaseToken, verifyAdmin, async (req, res) => {
+            try {
+                // Total users
+                const totalUsers = await usersCollection.countDocuments();
+
+                // Total products
+                const totalProducts = await productsCollection.countDocuments();
+                const approvedProducts = await productsCollection.countDocuments({ status: "approved" });
+                const pendingProducts = await productsCollection.countDocuments({ status: "pending" });
+
+                // Total orders
+                const totalOrders = await ordersCollection.countDocuments();
+
+                // Total ads
+                const totalAds = await adsCollection.countDocuments();
+
+                res.json({
+                    totalUsers,
+                    totalProducts,
+                    approvedProducts,
+                    pendingProducts,
+                    totalOrders,
+                    totalAds,
+                });
+            } catch (err) {
+                console.error("Admin dashboard stats error:", err);
+                res.status(500).json({ message: "Failed to fetch admin dashboard stats" });
             }
         });
 
