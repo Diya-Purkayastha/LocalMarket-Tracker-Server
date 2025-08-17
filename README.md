@@ -10,6 +10,9 @@ It connects **farmers, vendors, and buyers**, showing **fresh prices, seasonal t
 👉 **[https://localmarkettracker.netlify.app/](https://localmarkettracker.netlify.app/)**
 
 ---
+## 📸 Screenshot
+<img width="1903" height="807" alt="image" src="https://github.com/user-attachments/assets/c77d524a-d8b1-4cfd-841c-05331f9f8bdf" />
+
 
 ## 🎯 Purpose
 
